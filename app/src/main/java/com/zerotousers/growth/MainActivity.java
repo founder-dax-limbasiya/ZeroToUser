@@ -1,15 +1,20 @@
 package com.zerotousers.growth;
 
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -388,8 +393,15 @@ public class MainActivity extends Activity {
                 actions.addView(contactButton, contactParams);
                 contactButton.setOnClickListener(v -> contactLead(name, contact));
                 results.addView(actions);
-                Button del = button("Delete lead", false); results.addView(del);
+                LinearLayout row2 = new LinearLayout(this);
+                Button remind = button("Remind tomorrow", false);
+                row2.addView(remind, new LinearLayout.LayoutParams(0, dp(42), 1));
+                remind.setOnClickListener(v -> scheduleLeadReminder(id, name));
+                Button del = button("Delete lead", false);
+                LinearLayout.LayoutParams delParams = new LinearLayout.LayoutParams(dp(112), dp(42)); delParams.setMargins(dp(7), 0, 0, 0);
+                row2.addView(del, delParams);
                 del.setOnClickListener(v -> confirmDelete("Delete this lead?", () -> { db.deleteRow("leads", id, businessId); render(); }));
+                results.addView(row2);
             }
             c.close();
             if (!any) { card(results); title(results, q.isEmpty() ? "No leads saved" : "No matching leads"); paragraph(results, "Capture a person, source and next step to keep your pipeline useful."); }
@@ -404,6 +416,7 @@ public class MainActivity extends Activity {
 
         sectionTitle(body, "Weekly growth checklist");
         addButton(body, "+  Add a growth action", true, this::showAddTask);
+        addButton(body, "Load 7-Day Launch Playbook", false, this::loadStarterPlaybook);
         Cursor t = db.list("growth_tasks", businessId); boolean hasTasks = false;
         while (t.moveToNext()) {
             hasTasks = true;
@@ -460,6 +473,51 @@ public class MainActivity extends Activity {
         card(body);
         title(body, "Not connected to social APIs");
         paragraph(body, "Auto-publishing, synced DMs/comments and automated replies are not active. They require each platform's official API, app registration, the correct permissions and sometimes an app review. This app will not use private endpoints or bypass platform rules.");
+    }
+
+    private void loadStarterPlaybook() {
+        db.addTask(businessId, "Day 1: Talk to 5 target users", "Use Discover shortcuts to find 5 real complaints about the problem you solve.", "Discovery", "Day 1");
+        db.addTask(businessId, "Day 2: Log 3 customer insights", "Write down the exact words people use to describe their pain point.", "Discovery", "Day 2");
+        db.addTask(businessId, "Day 3: Draft 2 problem-first posts", "Share a helpful takeaway without pitching your link in the first sentence.", "Content", "Day 3");
+        db.addTask(businessId, "Day 4: Publish & share 1 post", "Use the share button in Content to post to LinkedIn, Reddit, or X.", "Content", "Day 4");
+        db.addTask(businessId, "Day 5: Add 5 warm leads", "Anyone who liked, commented, or asked a question goes into Leads.", "Outreach", "Day 5");
+        db.addTask(businessId, "Day 6: Follow up with open leads", "Set a 'Remind tomorrow' alert on leads you messaged today.", "Outreach", "Day 6");
+        db.addTask(businessId, "Day 7: Export CSV backup & review", "Export this workspace as CSV and note what brought the best replies.", "Review", "Day 7");
+
+        db.addRule(businessId, "problem", "Hey [name], saw your post about [problem]. How are you handling that today?", "LinkedIn / Reddit");
+        db.addRule(businessId, "pricing", "Happy to share details! We're still talking with early users — what's the #1 thing you'd want it to do?", "DM");
+        db.addRule(businessId, "demo", "Awesome, I can walk you through it in 5 mins or send a quick screenshot. Which works better?", "DM / Email");
+
+        db.addPost(businessId, "The mistake I made solving [problem]", "Hook: Most people try [common approach].\n\nWhat actually worked:\n1. ...\n2. ...\n3. ...\n\nQuestion: How do you handle this?", "LinkedIn / X", "Day 3", "Draft");
+        db.addPost(businessId, "Ask: What's the hardest part of [task]?", "I'm researching [topic] for small teams.\n\nIf you could wave a magic wand and fix one annoyance, what would it be?", "Reddit / Quora", "Day 4", "Draft");
+
+        toast("Added 7-day playbook, 3 reply templates & 2 post drafts!");
+        render();
+    }
+
+    private void scheduleLeadReminder(long leadId, String name) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1001);
+            toast("Allow notifications, then tap Remind tomorrow again.");
+            return;
+        }
+        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        if (am == null) { toast("Reminder service unavailable on this device."); return; }
+
+        int notifId = (int) ((leadId & 0xFFFF) + 2000);
+        Intent i = new Intent(this, ReminderReceiver.class);
+        i.putExtra(ReminderReceiver.EXTRA_TITLE, "Follow up: " + name);
+        i.putExtra(ReminderReceiver.EXTRA_TEXT, "Time to check in with " + name + " in " + businessName + ".");
+        i.putExtra(ReminderReceiver.EXTRA_ID, notifId);
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getBroadcast(this, notifId, i, flags);
+
+        long triggerAt = System.currentTimeMillis() + (24L * 60L * 60L * 1000L);
+        am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+        toast("Reminder set for tomorrow: " + name);
     }
 
     private void showAddBusiness() {
