@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -17,27 +19,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Restore and validate Android source archive
+      - name: Validate Android project structure
         shell: bash
         run: |
           set -euo pipefail
-          base64 -d android-source.tar.gz.b64 > /tmp/zerotousers-source.tar.gz
-          gzip -t /tmp/zerotousers-source.tar.gz
-          tar -tzf /tmp/zerotousers-source.tar.gz > /tmp/source-file-list.txt
-          echo "Archive entries:"
-          cat /tmp/source-file-list.txt
-          tar -xzf /tmp/zerotousers-source.tar.gz -C .
           test -s app/src/main/AndroidManifest.xml
           test -s app/build.gradle
-          echo "Source archive restored successfully."
-
-      - name: Upload extracted Android source for review
-        uses: actions/upload-artifact@v4
-        with:
-          name: ZeroToUsers-v0.3.0-android-source
-          path: app/src/main/
-          if-no-files-found: error
-          retention-days: 7
+          test -s app/src/main/java/com/zerotousers/growth/MainActivity.java
+          test -s app/src/main/java/com/zerotousers/growth/Db.java
+          echo "Android project structure validated."
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -55,10 +45,10 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Build debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Run lint and build debug + release APK
+        run: gradle :app:assembleDebug :app:assembleRelease :app:lintDebug --no-daemon --stacktrace
 
-      - name: Verify APK package, dex and signature
+      - name: Verify debug APK package, dex and signature
         shell: bash
         run: |
           set -euo pipefail
@@ -66,7 +56,7 @@ jobs:
           test -s "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='com.zerotousers.growth'"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
-          python - <<'PY'
+          python3 - <<'PY'
           from zipfile import ZipFile
           from pathlib import Path
           apk = Path("app/build/outputs/apk/debug/app-debug.apk")
@@ -87,7 +77,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
-      - name: Launch app on Android emulator
+      - name: Launch app and verify workspace creation on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -98,39 +88,32 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: |
+            set -euo pipefail
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell am start -W -n com.zerotousers.growth/.MainActivity
             sleep 3
             adb shell pidof com.zerotousers.growth
             adb exec-out screencap -p > zerotousers-home-smoke.png
             test -s zerotousers-home-smoke.png
-            adb shell wm size
-            adb shell wm density
-            adb shell uiautomator dump /sdcard/window.xml
-            adb shell cat /sdcard/window.xml
             adb shell input tap 540 1010
             sleep 2
             adb shell uiautomator dump /sdcard/window-after.xml
             adb shell cat /sdcard/window-after.xml | grep -F 'Create a workspace'
             adb exec-out screencap -p > zerotousers-workspace-create.png
-            test -s zerotousers-workspace-create.png
             adb shell input tap 540 870
             adb shell input text 'Test%sBusiness'
             sleep 1
-            adb exec-out screencap -p > zerotousers-workspace-name-entered.png
-            test -s zerotousers-workspace-name-entered.png
             adb shell input keyevent 4
             sleep 1
-            adb shell uiautomator dump /sdcard/window-ready-to-create.xml
-            adb shell cat /sdcard/window-ready-to-create.xml
             adb shell input tap 880 1150
             sleep 2
             adb shell uiautomator dump /sdcard/window-saved.xml
-            adb shell cat /sdcard/window-saved.xml
+            adb shell cat /sdcard/window-saved.xml | grep -F 'Test Business'
             adb exec-out screencap -p > zerotousers-workspace-saved.png
             test -s zerotousers-workspace-saved.png
+            echo "End-to-end workspace creation verified!"
 
-      - name: Upload tested APK
+      - name: Upload tested debug APK
         uses: actions/upload-artifact@v4
         with:
           name: ZeroToUsers-v0.3.0-debug-apk
@@ -138,34 +121,21 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload emulator screenshot
+      - name: Upload unsigned release APK
         uses: actions/upload-artifact@v4
         with:
-          name: ZeroToUsers-v0.3.0-emulator-screenshot
-          path: zerotousers-home-smoke.png
-          if-no-files-found: error
-          retention-days: 7
+          name: ZeroToUsers-v0.3.0-release-apk-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: warn
+          retention-days: 30
 
-      - name: Upload workspace-create interaction screenshot
+      - name: Upload emulator screenshots
         uses: actions/upload-artifact@v4
         with:
-          name: ZeroToUsers-v0.3.0-workspace-create-screen
-          path: zerotousers-workspace-create.png
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload saved workspace screen
-        uses: actions/upload-artifact@v4
-        with:
-          name: ZeroToUsers-v0.3.0-workspace-saved-screen
-          path: zerotousers-workspace-saved.png
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload typed workspace-name screenshot
-        uses: actions/upload-artifact@v4
-        with:
-          name: ZeroToUsers-v0.3.0-workspace-name-entered
-          path: zerotousers-workspace-name-entered.png
-          if-no-files-found: error
+          name: ZeroToUsers-v0.3.0-emulator-screenshots
+          path: |
+            zerotousers-home-smoke.png
+            zerotousers-workspace-create.png
+            zerotousers-workspace-saved.png
+          if-no-files-found: warn
           retention-days: 7
